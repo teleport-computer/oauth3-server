@@ -51,7 +51,8 @@ an expired jar as `409`, an unknown plugin as `404`, etc.
   - Flat map (the extension's sync): `{ "plugin": "otter", "cookies": { "sessionid": "…", "csrftoken": "…" } }`
   - Full cookie objects (each cookie keeps its real domain; the flat read jar is the
     records whose domain equals or is a subdomain of a plugin cookieDomain, by name.
-    Records outside the cookieDomains are stored but never sent to the browser SPI):
+    Only records inside the cookieDomains or the plugin's server-side `browserCookieDomains`
+    (youtube: `.google.com`) are sent to the browser SPI; those never widen `?url=`):
     ```json
     { "plugin": "youtube", "cookies": [
       { "name": "SAPISID", "value": "…", "domain": ".google.com", "path": "/",

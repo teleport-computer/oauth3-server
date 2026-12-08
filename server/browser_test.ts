@@ -93,11 +93,9 @@ Deno.test("browserScreenshot #53: /session places each in-scope cookie on its ow
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
   }) as typeof fetch;
   try {
-    // a plugin declaring both domains; youtube as shipped declares only .youtube.com (next test)
-    const twoDomain = { ...ytPlugin, cookieDomains: [".youtube.com", ".google.com"] } as Plugin;
     await browserScreenshot(
       "https://spi.example",
-      twoDomain,
+      ytPlugin,
       { SAPISID: "yt-sapisid" } as Jar,
       "https://www.youtube.com/",
       "",
@@ -143,7 +141,7 @@ Deno.test("browserScreenshot: flat jar (no records) still stamps cookieDomains[0
   }
 });
 
-Deno.test("browserScreenshot #53: only records inside the plugin's cookieDomains reach /session", async () => {
+Deno.test("browserScreenshot #53: records outside cookieDomains + browserCookieDomains never reach /session", async () => {
   let session: { cookies: { name: string; domain: string }[] } | null = null;
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((url: string | URL, init?: RequestInit) => {
@@ -153,10 +151,10 @@ Deno.test("browserScreenshot #53: only records inside the plugin's cookieDomains
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
   }) as typeof fetch;
   try {
-    await browserScreenshot("https://spi.example", ytPlugin, { SAPISID: "yt-sapisid" }, "https://www.youtube.com/", "", ytRecords);
-    assertEquals(session!.cookies.map((c) => c.domain), [".youtube.com", ".youtube.com", ".youtube.com", ".youtube.com"]);
-    const google = ytRecords.filter((c) => c.domain === ".google.com");
-    await assertRejects(() => browserScreenshot("https://spi.example", ytPlugin, {}, "https://www.youtube.com/", "", google));
+    const evil = { name: "X", value: "x", domain: ".evil.example" };
+    await browserScreenshot("https://spi.example", ytPlugin, { SAPISID: "yt-sapisid" }, "https://www.youtube.com/", "", [...ytRecords, evil]);
+    assertEquals(session!.cookies.length, ytRecords.length);
+    await assertRejects(() => browserScreenshot("https://spi.example", ytPlugin, {}, "https://www.youtube.com/", "", [evil]));
   } finally {
     globalThis.fetch = realFetch;
   }

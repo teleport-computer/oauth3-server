@@ -59,6 +59,7 @@ export interface Plugin {
   label: string; // human, e.g. "ShapeRotator (Otter.ai)"
   cookieDomains: string[]; // extension grabs the WHOLE jar for these, e.g. [".otter.ai"]
   tokenSource?: PluginTokenSource;
+  browserCookieDomains?: string[]; // server-only: extra domains whose stored records the browser SPI receives (#53); never a ?url= host
   renderUrl?: string; // page to load for /screenshot; defaults to https://www.<cookieDomain>
   // #12: which execution path a read REQUIRES. "browser" (default "server" when unset) means
   // the read is only fulfillable through the Browser SPI carrying the real cookie — a
@@ -124,8 +125,12 @@ export function cookieHeader(jar: Jar): string {
 // plugin's cookieDomains — chrome.cookies.getAll({domain})'s rule, so the projection below is
 // the flat jar the extension builds from the same cookies. Parent domains are out of scope.
 export function inCookieDomains(plugin: Plugin, host: string): boolean {
+  return inDomains(plugin.cookieDomains, host);
+}
+
+export function inDomains(domains: string[], host: string): boolean {
   const h = host.replace(/^\./, "").toLowerCase();
-  return plugin.cookieDomains.some((d) => {
+  return domains.some((d) => {
     const base = d.replace(/^\./, "").toLowerCase();
     return h === base || h.endsWith(`.${base}`);
   });

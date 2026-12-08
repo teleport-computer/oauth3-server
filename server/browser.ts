@@ -4,19 +4,20 @@
 // browser is just another consumer of the jar — it never logs in, never sees a
 // password; the jar arrives sealed from the plugin/CLI sync like every other read.
 
-import { inCookieDomains, Jar, Plugin } from "./plugins/types.ts";
+import { inDomains, Jar, Plugin } from "./plugins/types.ts";
 import type { CookieRecord } from "./types.ts";
 
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 // Flat jars (the extension's name->value sync) carry no domain, so domain/secure are
 // reconstructed from the plugin's cookieDomains. A jar synced with full cookie records (#53)
-// keeps each cookie's real domain; only records inside the plugin's cookieDomains are sent.
+// keeps each cookie's real domain; only records inside cookieDomains + browserCookieDomains are sent.
 // sameSite must be a chrome.cookies.set enum.
 function jarToCookies(plugin: Plugin, jar: Jar, cookies: CookieRecord[] | undefined) {
   if (cookies) {
-    const inScope = cookies.filter((c) => inCookieDomains(plugin, c.domain));
-    if (!inScope.length) throw new Error(`no stored cookie inside ${plugin.cookieDomains.join(",")}`);
+    const scope = [...plugin.cookieDomains, ...(plugin.browserCookieDomains ?? [])];
+    const inScope = cookies.filter((c) => inDomains(scope, c.domain));
+    if (!inScope.length) throw new Error(`no stored cookie inside ${scope.join(",")}`);
     return inScope;
   }
   const domain = plugin.cookieDomains[0];
