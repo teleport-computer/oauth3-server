@@ -4,19 +4,21 @@
 // browser is just another consumer of the jar — it never logs in, never sees a
 // password; the jar arrives sealed from the plugin/CLI sync like every other read.
 
-import { Jar, Plugin } from "./plugins/types.ts";
+import { inCookieDomains, Jar, Plugin } from "./plugins/types.ts";
 import type { CookieRecord } from "./types.ts";
 
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 // Flat jars (the extension's name->value sync) carry no domain, so domain/secure are
-// reconstructed from the plugin's cookieDomains — correct for the single-domain syncs that
-// produce them. A jar synced with full cookie records (#53) keeps each cookie's real domain
-// (a youtube jar spans .youtube.com AND .google.com), so those pass through verbatim: the
-// SPI's /session feeds them straight to chrome.cookies.set, which is the only consumer that
-// can place a multi-domain session correctly. sameSite must be a chrome.cookies.set enum.
-function jarToCookies(plugin: Plugin, jar: Jar, cookies?: CookieRecord[]) {
-  if (cookies?.length) return cookies;
+// reconstructed from the plugin's cookieDomains. A jar synced with full cookie records (#53)
+// keeps each cookie's real domain; only records inside the plugin's cookieDomains are sent.
+// sameSite must be a chrome.cookies.set enum.
+function jarToCookies(plugin: Plugin, jar: Jar, cookies: CookieRecord[] | undefined) {
+  if (cookies) {
+    const inScope = cookies.filter((c) => inCookieDomains(plugin, c.domain));
+    if (!inScope.length) throw new Error(`no stored cookie inside ${plugin.cookieDomains.join(",")}`);
+    return inScope;
+  }
   const domain = plugin.cookieDomains[0];
   return Object.entries(jar).map(([name, value]) => ({
     name, value, domain, path: "/", secure: true, httpOnly: false, sameSite: "no_restriction",
@@ -134,10 +136,9 @@ export async function browserCaptureTrace(
   jar: Jar,
   targetUrl: string,
   secret = "",
-  cookies?: CookieRecord[],
 ) {
   if (!spiUrl) throw new Error("BROWSER_SPI_URL not configured — no browser SPI to drive");
-  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar, cookies), userAgent: UA }, secret);
+  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar, undefined), userAgent: UA }, secret);
   await spi(spiUrl, "/navigate", { url: targetUrl }, secret);
   await new Promise((res) => setTimeout(res, 5000)); // let logged-in XHR settle
   const t = await spi(spiUrl, "/capture-trace", {}, secret);

@@ -83,7 +83,7 @@ const ytRecords: CookieRecord[] = [
   { name: "VISITOR_INFO1_LIVE", value: "yt-visitor", domain: ".youtube.com", path: "/", secure: true, httpOnly: false, sameSite: "no_restriction" },
 ];
 
-Deno.test("browserScreenshot #53: /session places each stored cookie on its own domain, both SAPISIDs distinct", async () => {
+Deno.test("browserScreenshot #53: /session places each in-scope cookie on its own domain, both SAPISIDs distinct", async () => {
   let session: { cookies: { name: string; value: string; domain: string }[] } | null = null;
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((url: string | URL, init?: RequestInit) => {
@@ -93,9 +93,11 @@ Deno.test("browserScreenshot #53: /session places each stored cookie on its own 
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
   }) as typeof fetch;
   try {
+    // a plugin declaring both domains; youtube as shipped declares only .youtube.com (next test)
+    const twoDomain = { ...ytPlugin, cookieDomains: [".youtube.com", ".google.com"] } as Plugin;
     await browserScreenshot(
       "https://spi.example",
-      ytPlugin,
+      twoDomain,
       { SAPISID: "yt-sapisid" } as Jar,
       "https://www.youtube.com/",
       "",
@@ -136,6 +138,25 @@ Deno.test("browserScreenshot: flat jar (no records) still stamps cookieDomains[0
     assertEquals(session!.cookies.every((c) => c.domain === ".youtube.com"), true);
     assertEquals(session!.cookies.every((c) => c.sameSite === "no_restriction"), true);
     assertEquals(session!.cookies.find((c) => c.name === "SAPISID")!.value, "yt-sapisid");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+Deno.test("browserScreenshot #53: only records inside the plugin's cookieDomains reach /session", async () => {
+  let session: { cookies: { name: string; domain: string }[] } | null = null;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((url: string | URL, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/session") session = JSON.parse(String(init?.body));
+    const body = path === "/capture" ? { certificate: { title: "YouTube" } } : {};
+    return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+  }) as typeof fetch;
+  try {
+    await browserScreenshot("https://spi.example", ytPlugin, { SAPISID: "yt-sapisid" }, "https://www.youtube.com/", "", ytRecords);
+    assertEquals(session!.cookies.map((c) => c.domain), [".youtube.com", ".youtube.com", ".youtube.com", ".youtube.com"]);
+    const google = ytRecords.filter((c) => c.domain === ".google.com");
+    await assertRejects(() => browserScreenshot("https://spi.example", ytPlugin, {}, "https://www.youtube.com/", "", google));
   } finally {
     globalThis.fetch = realFetch;
   }

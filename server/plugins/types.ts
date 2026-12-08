@@ -120,22 +120,26 @@ export function cookieHeader(jar: Jar): string {
   return Object.entries(jar).map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
-// #53: project full-fidelity cookie records onto the flat Jar. The flat Jar is the read
-// credential with same-origin semantics — exactly the cookies a browser would send to the
-// plugin's first cookieDomain — so a cookie is included when its domain equals that domain
-// or is a parent/child of it (chrome's domain-match rule). For a multi-domain jar (youtube:
-// .youtube.com + .google.com) this keeps youtube.com's own values — the same guarantee
-// b51d5c7 bought by excluding .google.com — while the records array retains everything for
-// the browser SPI. First record wins a duplicate name.
+// #53: a host (or cookie domain) is in scope when it equals or is a subdomain of one of the
+// plugin's cookieDomains — chrome.cookies.getAll({domain})'s rule, so the projection below is
+// the flat jar the extension builds from the same cookies. Parent domains are out of scope.
+export function inCookieDomains(plugin: Plugin, host: string): boolean {
+  const h = host.replace(/^\./, "").toLowerCase();
+  return plugin.cookieDomains.some((d) => {
+    const base = d.replace(/^\./, "").toLowerCase();
+    return h === base || h.endsWith(`.${base}`);
+  });
+}
+
+// #53: the flat Jar (the read credential) projected from full-fidelity records: the in-scope
+// cookies by name. Two in-scope records sharing a name have no single flat value, so they are
+// an error; so is a record set with nothing in scope.
 export function jarFromCookieRecords(plugin: Plugin, records: CookieRecord[]): Jar {
-  const primary = plugin.cookieDomains[0].replace(/^\./, "").toLowerCase();
-  const applies = (cookieDomain: string) => {
-    const cd = cookieDomain.replace(/^\./, "").toLowerCase();
-    return cd === primary || cd.endsWith(`.${primary}`) || primary.endsWith(`.${cd}`);
-  };
   const jar: Jar = {};
-  for (const c of records) {
-    if (applies(c.domain) && jar[c.name] === undefined) jar[c.name] = c.value;
+  for (const c of records.filter((c) => inCookieDomains(plugin, c.domain))) {
+    if (Object.hasOwn(jar, c.name)) throw new Error(`two cookies named ${c.name} inside ${plugin.cookieDomains.join(",")}`);
+    jar[c.name] = c.value;
   }
+  if (!Object.keys(jar).length) throw new Error(`no cookie inside ${plugin.cookieDomains.join(",")}`);
   return jar;
 }

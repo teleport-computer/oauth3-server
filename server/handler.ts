@@ -62,8 +62,8 @@ import { configureCodex } from "./plugins/codex.ts";
 import { amazonPlugin, configureAmazon } from "./plugins/amazon.ts";
 import { configureGoogleCalendar } from "./plugins/google-calendar.ts";
 import { configureZai } from "./plugins/zai.ts";
-import type { CookieRecord, Jar, SubstituteOp } from "./plugins/types.ts";
-import { jarFromCookieRecords } from "./plugins/types.ts";
+import type { CookieRecord, Jar, Plugin, SubstituteOp } from "./plugins/types.ts";
+import { inCookieDomains, jarFromCookieRecords } from "./plugins/types.ts";
 import { initLinks, linkBind, linkResolve, linksFor, linkUnbind } from "./links.ts";
 import { verifySiwe } from "./siwe.ts";
 import { browserScreenshot, browserFeed } from "./browser.ts";
@@ -163,6 +163,16 @@ const isOwner = (req: Request) => !!ownerSecret && req.headers.get("Authorizatio
 // client can re-ask with ?account= or a token bound to one. Every token/owner read
 // chokepoint routes through here so ambiguity is surfaced, never silently resolved.
 type JarResolve = { ok: true; jar: Jar; cookies?: CookieRecord[] } | { ok: false; resp: Response };
+// #53: a browser read may only navigate inside the plugin's cookieDomains — the token's
+// scope is the plugin, not every site its stored cookies could open.
+function browserTarget(plugin: Plugin, url: URL): string | Response {
+  const target = url.searchParams.get("url") || plugin.renderUrl || `https://www.${plugin.cookieDomains[0].replace(/^\./, "")}`;
+  if (!URL.canParse(target)) return json({ error: `invalid url: ${target}` }, 400);
+  const host = new URL(target).hostname;
+  if (!inCookieDomains(plugin, host)) return json({ error: `url host ${host} is outside ${plugin.id}'s cookieDomains` }, 400);
+  return target;
+}
+
 function readJar(subj: string, pluginId: string, account?: string): JarResolve {
   try {
     const entry = getJarEntry(subj, pluginId, account);
@@ -586,7 +596,11 @@ export default async function handler(req: Request, ctx: HandlerCtx): Promise<Re
         typeof c?.domain !== "string" || !c.domain);
       if (bad) return json({ error: "cookie objects require string name, value and domain" }, 400);
       cookies = body.cookies as CookieRecord[];
-      jar = jarFromCookieRecords(plugin, cookies);
+      try {
+        jar = jarFromCookieRecords(plugin, cookies);
+      } catch (e) {
+        return json({ error: (e as Error).message }, 400);
+      }
     } else {
       jar = body.cookies as Jar;
     }
@@ -1083,13 +1097,12 @@ export default async function handler(req: Request, ctx: HandlerCtx): Promise<Re
     const t = verify(bearer, plugin.id);
     if (!isOwner(req) && !t) return json({ error: "unauthorized" }, 401);
     const denied = await gateRead(t, plugin.id, "screenshot", bearer); if (denied) return denied;
+    const target = browserTarget(plugin, url); if (target instanceof Response) return target;
     const subj = jarSubject(t);
     if (subj instanceof Response) return subj;
     const rj = readJar(subj, plugin.id, t?.account || url.searchParams.get("account") || undefined); if (!rj.ok) { await auditReadOutcome(t, plugin.id, "screenshot", "no-jar"); return rj.resp; }
     const jar = rj.jar;
     if (!plugin.loggedIn(jar)) { await auditReadOutcome(t, plugin.id, "screenshot", "not-logged-in"); return json({ error: "jar present but not logged in" }, 409); }
-    const target = url.searchParams.get("url") || plugin.renderUrl ||
-      `https://www.${plugin.cookieDomains[0].replace(/^\./, "")}`;
     try {
       const shot = await browserScreenshot(browserSpiUrl, plugin, jar, target, browserSpiSecret, rj.cookies);
       // Record token use after successful read (marks first-use as consumed)
@@ -1133,13 +1146,12 @@ export default async function handler(req: Request, ctx: HandlerCtx): Promise<Re
     const t = verify(bearer, plugin.id);
     if (!isOwner(req) && !t) return json({ error: "unauthorized" }, 401);
     const denied = await gateRead(t, plugin.id, "feed", bearer); if (denied) return denied;
+    const target = browserTarget(plugin, url); if (target instanceof Response) return target;
     const subj = jarSubject(t);
     if (subj instanceof Response) return subj;
     const rj = readJar(subj, plugin.id, t?.account || url.searchParams.get("account") || undefined); if (!rj.ok) { await auditReadOutcome(t, plugin.id, "feed", "no-jar"); return rj.resp; }
     const jar = rj.jar;
     if (!plugin.loggedIn(jar)) { await auditReadOutcome(t, plugin.id, "feed", "not-logged-in"); return json({ error: "jar present but not logged in" }, 409); }
-    const target = url.searchParams.get("url") || plugin.renderUrl ||
-      `https://www.${plugin.cookieDomains[0].replace(/^\./, "")}`;
     try {
       const { who, items } = await browserFeed(browserSpiUrl, plugin, jar, target, browserSpiSecret, rj.cookies);
       if (t && !isOwner(req)) await recordTokenUse(bearer, plugin.id);

@@ -657,3 +657,58 @@ Deno.test("handler: POST /api/cookies — identical re-syncs write nothing; a ch
   assertEquals(getJar(subj, "youtube", "default"), changed);
   assertEquals(syncRows()[0].detail, { subject: subj, plugin: "youtube", account: "default", count: 42 });
 });
+
+// --- #53 review ---
+const ytRec = (name: string, value: string, domain = ".youtube.com") => ({ name, value, domain, path: "/", secure: true });
+
+Deno.test("handler #53: a flat sync equal to the stored projection keeps the records; a differing one drops them", async () => {
+  const records = [ytRec("SAPISID", "yt"), ytRec("YSC", "y"), ytRec("SID", "g", ".google.com")];
+  assertEquals((await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: records })).status, 200);
+  assertEquals((await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: { YSC: "y", SAPISID: "yt" } })).status, 200);
+  assertEquals(getJarEntry("owner", "youtube", "default")?.cookies, records);
+  assertEquals((await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: { SAPISID: "yt", YSC: "rotated" } })).status, 200);
+  assertEquals(getJarEntry("owner", "youtube", "default"), { jar: { SAPISID: "yt", YSC: "rotated" } });
+  await deleteJar("owner", "youtube", "default");
+});
+
+Deno.test("handler #53: an array sync whose only change is an out-of-projection record persists and audits", async () => {
+  const records = [ytRec("SAPISID", "yt"), ytRec("SID", "g", ".google.com")];
+  await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: records });
+  const rows = () => auditLog().filter((e) => e.action === "cookies.sync" && e.detail?.plugin === "youtube").length;
+  const before = rows();
+  const rotated = [ytRec("SAPISID", "yt"), ytRec("SID", "g2", ".google.com")];
+  await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: rotated });
+  assertEquals(getJarEntry("owner", "youtube", "default")?.cookies, rotated);
+  assertEquals(rows(), before + 1);
+  await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: [...rotated].reverse() });
+  assertEquals(rows(), before + 1);
+  await deleteJar("owner", "youtube", "default");
+});
+
+Deno.test("handler #53: an array with no cookie in the plugin's domains is a 400 and leaves the jar alone", async () => {
+  await setJar("owner", "youtube", "default", { SAPISID: "keep" });
+  for (const cookies of [[], [ytRec("SID", "g", ".google.com")]]) {
+    assertEquals((await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies })).status, 400);
+  }
+  assertEquals(getJar("owner", "youtube", "default"), { SAPISID: "keep" });
+  await deleteJar("owner", "youtube", "default");
+});
+
+Deno.test("handler #53: two in-domain records with one name are a 400, never first-wins", async () => {
+  const cookies = [ytRec("SAPISID", "a"), ytRec("SAPISID", "b", "www.youtube.com")];
+  assertEquals((await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies })).status, 400);
+  assertEquals(getJar("owner", "youtube", "default"), null);
+});
+
+Deno.test("handler #53: /screenshot and /feed refuse a ?url= host outside the plugin's cookieDomains", async () => {
+  await setJar("owner", "youtube", "default", { SAPISID: "yt" });
+  for (const read of ["screenshot", "feed"]) {
+    for (const u of ["https://mail.google.com/", "https://youtube.com.evil.example/", "not a url"]) {
+      const r = await ownerReq("GET", `/api/youtube/${read}?url=${encodeURIComponent(u)}`);
+      assertEquals(r.status, 400, `${read} ${u}`);
+    }
+    // in-domain host passes the gate (no SPI configured in tests → 502 from the browser call)
+    assertEquals((await ownerReq("GET", `/api/youtube/${read}?url=${encodeURIComponent("https://m.youtube.com/")}`)).status, 502);
+  }
+  await deleteJar("owner", "youtube", "default");
+});
