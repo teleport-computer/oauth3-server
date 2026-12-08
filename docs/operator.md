@@ -177,3 +177,29 @@ The background scheduler (`server/scheduler.ts`) polls every synced, logged-in j
 `POLL_INTERVAL_MIN` and writes new items to `DATA_DIR/transcripts/<subject>/<plugin>/`. A bad
 fetch or an expired jar on one tick logs and lets the next interval retry — the loop itself
 stays alive (one failure does not wedge the others).
+
+## Staging
+
+Staging is the `oauth3` project on the `webhost-staging` CVM (Phala Cloud, account `amiller-user`, app id
+`78ffc78c…`), served at `$WEBHOST_STAGING/oauth3`. It runs the `staging` branch in its own container
+(`isolation: container`, port 3017) with a private data volume, `tee-projdata-oauth3`. Prod is a separate
+instance at `https://pod.dstack.soc1024.com/oauth3`.
+
+Deploy the branch with `scripts/deploy-staging.sh origin/staging` from the laptop. The script reads the
+webhost token and URL from `~/projects/oauth3-apps/.staging-env` on zed, and the staging-only
+`SEAL_KEY`, `OWNER_SECRET` and `BROWSER_SPI_SECRET` from `~/.oauth3-staging-core.env` on the laptop. The
+vault survives a redeploy only while that `SEAL_KEY` stays the same. The webhost API returns stored
+secrets as `<redacted>` and refuses to deploy them back, so the script drops any value it cannot supply.
+
+Staging has no browser service, so `/screenshot`, `/feed` and the other browser paths answer
+"BROWSER_SPI_URL not configured". Jars start empty after a fresh volume and come back through the
+extension's sync.
+
+`flows/health-watch.sh` on zed probes `/api/health` and `/api/plugins` every 10 minutes and logs to
+`~/paseo-batch/flows/health-watch.log`. App logs: `phala logs tee-isolated-oauth3-dev --cvm-id cvm_NjJ2aAjo
+--profile amiller-user`, or a debug
+session through `POST /_api/projects/oauth3/debug`.
+
+On 2026-11-10 the CVM's guest agent died and the restore wrote `<redacted>` over oauth3's stored secrets,
+which kept it down until 2026-12-07. The old vault was unreadable (its key was among the overwritten
+values) and was left behind in the shared-runtime volume when the project moved to its own container.
