@@ -209,6 +209,8 @@ export const youtubePlugin: Plugin = {
   // (__Secure-1PSID/3PSID, SAPISID, …) with .google.com's DIFFERENT values, so the server
   // sent wrong values to youtube.com → logged_in=0 regardless of egress IP or cookie freshness.
   cookieDomains: [".youtube.com"],
+  // the browser SPI also gets the .google.com session records (#53); ?url= stays on youtube.com
+  browserCookieDomains: [".google.com"],
 
   loggedIn(jar: Jar): boolean {
     return !!(jar["SAPISID"] || jar["__Secure-3PAPISID"]);

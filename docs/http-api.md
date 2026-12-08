@@ -47,12 +47,27 @@ an expired jar as `409`, an unknown plugin as `404`, etc.
 
 ### `POST /api/cookies`
 - Auth: `session` **or** `owner`
-- Request:
-  ```json
-  { "plugin": "otter", "cookies": { "sessionid": "…", "csrftoken": "…" } }
-  ```
-- Response `200`: `{ "ok": true, "plugin": "otter", "count": 7 }`
-- `404` unknown plugin · `400` missing/invalid cookies · `401` no bearer
+- Request — two shapes (#53):
+  - Flat map (the extension's sync): `{ "plugin": "otter", "cookies": { "sessionid": "…", "csrftoken": "…" } }`
+  - Full cookie objects (each cookie keeps its real domain; the flat read jar is the
+    records whose domain equals or is a subdomain of a plugin cookieDomain, by name.
+    Only records inside the cookieDomains or the plugin's server-side `browserCookieDomains`
+    (youtube: `.google.com`) are sent to the browser SPI; those never widen `?url=`):
+    ```json
+    { "plugin": "youtube", "cookies": [
+      { "name": "SAPISID", "value": "…", "domain": ".google.com", "path": "/",
+        "secure": true, "httpOnly": true, "sameSite": "lax" },
+      { "name": "SAPISID", "value": "…", "domain": ".youtube.com", "path": "/",
+        "secure": true, "httpOnly": false, "sameSite": "no_restriction" }
+    ] }
+    ```
+- Response `200`: `{ "ok": true, "plugin": "otter", "account": "default", "count": 7 }`
+  (`count` = number of cookies ingested; a GET-side jar listing counts the flat jar)
+- A flat sync equal to the stored flat jar keeps the stored records; a differing flat sync
+  replaces the entry and drops them.
+- `404` unknown plugin · `400` missing/invalid cookies (cookie objects need string `name`,
+  `value`, `domain`; at least one inside the cookieDomains; no two inside with one name) ·
+  `401` no bearer
 
 ### `DELETE /api/cookies/:plugin`
 - Auth: `session` **or** `owner`. Query `?subject=<sub>` is honored **only** when the
@@ -128,9 +143,10 @@ an expired jar as `409`, an unknown plugin as `404`, etc.
 - Auth: `token` (for `:plugin`) **or** `owner`. Renders a logged-in page via the configured
   Browser SPI (`BROWSER_SPI_URL`, authenticated with the `BROWSER_SPI_SECRET` bearer — both must
   ride `env_passthrough`) using the **same** sealed jar as `/items`.
-- Query: `?url=<target>` (defaults to the plugin's `renderUrl`, else `https://www.<first cookieDomain>`).
+- Query: `?url=<target>` (defaults to the plugin's `renderUrl`, else `https://www.<first cookieDomain>`);
+  its host must equal or be a subdomain of a plugin cookieDomain (same for `/feed`).
 - Response `200`: `{ "plugin", "url", …shot fields }` (whatever the Browser SPI returns)
-- `404` unknown plugin · `401` unauthorized · `409` no jar / not logged in · `502` render error
+- `400` invalid `url` or host outside the cookieDomains · `404` unknown plugin · `401` unauthorized · `409` no jar / not logged in · `502` render error
   (incl. `browser SPI /session 401: unauthorized` when `BROWSER_SPI_SECRET` is missing/wrong — issue #14)
 
 ## Audit

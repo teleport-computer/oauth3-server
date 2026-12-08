@@ -4,13 +4,22 @@
 // browser is just another consumer of the jar — it never logs in, never sees a
 // password; the jar arrives sealed from the plugin/CLI sync like every other read.
 
-import { Jar, Plugin } from "./plugins/types.ts";
+import { inDomains, Jar, Plugin } from "./plugins/types.ts";
+import type { CookieRecord } from "./types.ts";
 
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-// The vault stores name->value only, so domain/secure are reconstructed from the
-// plugin's cookieDomains. sameSite must be a chrome.cookies.set enum, not "None".
-function jarToCookies(plugin: Plugin, jar: Jar) {
+// Flat jars (the extension's name->value sync) carry no domain, so domain/secure are
+// reconstructed from the plugin's cookieDomains. A jar synced with full cookie records (#53)
+// keeps each cookie's real domain; only records inside cookieDomains + browserCookieDomains are sent.
+// sameSite must be a chrome.cookies.set enum.
+function jarToCookies(plugin: Plugin, jar: Jar, cookies: CookieRecord[] | undefined) {
+  if (cookies) {
+    const scope = [...plugin.cookieDomains, ...(plugin.browserCookieDomains ?? [])];
+    const inScope = cookies.filter((c) => inDomains(scope, c.domain));
+    if (!inScope.length) throw new Error(`no stored cookie inside ${scope.join(",")}`);
+    return inScope;
+  }
   const domain = plugin.cookieDomains[0];
   return Object.entries(jar).map(([name, value]) => ({
     name, value, domain, path: "/", secure: true, httpOnly: false, sameSite: "no_restriction",
@@ -69,9 +78,16 @@ function parseFeed(text: string): FeedItem[] {
   return items;
 }
 
-export async function browserFeed(spiUrl: string, plugin: Plugin, jar: Jar, targetUrl: string, secret = ""): Promise<{ who: string; items: FeedItem[] }> {
+export async function browserFeed(
+  spiUrl: string,
+  plugin: Plugin,
+  jar: Jar,
+  targetUrl: string,
+  secret = "",
+  cookies?: CookieRecord[],
+): Promise<{ who: string; items: FeedItem[] }> {
   if (!spiUrl) throw new Error("BROWSER_SPI_URL not configured — no browser SPI to drive");
-  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar), userAgent: UA }, secret); // inject the jar (like screenshot) — the SPI browser has no session otherwise
+  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar, cookies), userAgent: UA }, secret); // inject the jar (like screenshot) — the SPI browser has no session otherwise
   await spi(spiUrl, "/navigate", { url: targetUrl }, secret);
   await new Promise((res) => setTimeout(res, 4000));
   // Whose session this is — the SPI's logged-in user, so the app can label the feed.
@@ -80,9 +96,16 @@ export async function browserFeed(spiUrl: string, plugin: Plugin, jar: Jar, targ
   return { who: me.screen_name || "", items: parseFeed(r.text || "") };
 }
 
-export async function browserScreenshot(spiUrl: string, plugin: Plugin, jar: Jar, targetUrl: string, secret = "") {
+export async function browserScreenshot(
+  spiUrl: string,
+  plugin: Plugin,
+  jar: Jar,
+  targetUrl: string,
+  secret = "",
+  cookies?: CookieRecord[],
+) {
   if (!spiUrl) throw new Error("BROWSER_SPI_URL not configured — no browser SPI to drive");
-  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar), userAgent: UA }, secret);
+  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar, cookies), userAgent: UA }, secret);
   await spi(spiUrl, "/navigate", { url: targetUrl }, secret);
   await new Promise((res) => setTimeout(res, 5000)); // let logged-in XHR settle
   const cap = await spi(spiUrl, "/capture", {}, secret); // proof endpoint: url/title + saves artifact
@@ -116,7 +139,7 @@ export async function browserCaptureTrace(
   secret = "",
 ) {
   if (!spiUrl) throw new Error("BROWSER_SPI_URL not configured — no browser SPI to drive");
-  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar), userAgent: UA }, secret);
+  await spi(spiUrl, "/session", { cookies: jarToCookies(plugin, jar, undefined), userAgent: UA }, secret);
   await spi(spiUrl, "/navigate", { url: targetUrl }, secret);
   await new Promise((res) => setTimeout(res, 5000)); // let logged-in XHR settle
   const t = await spi(spiUrl, "/capture-trace", {}, secret);

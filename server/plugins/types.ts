@@ -2,10 +2,10 @@
 // cookie jar for that site (synced by the extension) and the plugin turns it into
 // list/fetch reads. This is the seam openfeedling's `shortCheck(cookies)` became.
 
-import type { CapabilityStatement, Jar } from "../types.ts";
+import type { CapabilityStatement, CookieRecord, Jar } from "../types.ts";
 
 // Re-export Jar for backward compatibility with imports from "./plugins/types.ts"
-export type { Jar };
+export type { Jar, CookieRecord };
 
 export interface PluginItem {
   id: string;
@@ -59,6 +59,7 @@ export interface Plugin {
   label: string; // human, e.g. "ShapeRotator (Otter.ai)"
   cookieDomains: string[]; // extension grabs the WHOLE jar for these, e.g. [".otter.ai"]
   tokenSource?: PluginTokenSource;
+  browserCookieDomains?: string[]; // server-only: extra domains whose stored records the browser SPI receives (#53); never a ?url= host
   renderUrl?: string; // page to load for /screenshot; defaults to https://www.<cookieDomain>
   // #12: which execution path a read REQUIRES. "browser" (default "server" when unset) means
   // the read is only fulfillable through the Browser SPI carrying the real cookie — a
@@ -118,4 +119,32 @@ export interface Plugin {
 
 export function cookieHeader(jar: Jar): string {
   return Object.entries(jar).map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
+// #53: a host (or cookie domain) is in scope when it equals or is a subdomain of one of the
+// plugin's cookieDomains — chrome.cookies.getAll({domain})'s rule, so the projection below is
+// the flat jar the extension builds from the same cookies. Parent domains are out of scope.
+export function inCookieDomains(plugin: Plugin, host: string): boolean {
+  return inDomains(plugin.cookieDomains, host);
+}
+
+export function inDomains(domains: string[], host: string): boolean {
+  const h = host.replace(/^\./, "").toLowerCase();
+  return domains.some((d) => {
+    const base = d.replace(/^\./, "").toLowerCase();
+    return h === base || h.endsWith(`.${base}`);
+  });
+}
+
+// #53: the flat Jar (the read credential) projected from full-fidelity records: the in-scope
+// cookies by name. Two in-scope records sharing a name have no single flat value, so they are
+// an error; so is a record set with nothing in scope.
+export function jarFromCookieRecords(plugin: Plugin, records: CookieRecord[]): Jar {
+  const jar: Jar = {};
+  for (const c of records.filter((c) => inCookieDomains(plugin, c.domain))) {
+    if (Object.hasOwn(jar, c.name)) throw new Error(`two cookies named ${c.name} inside ${plugin.cookieDomains.join(",")}`);
+    jar[c.name] = c.value;
+  }
+  if (!Object.keys(jar).length) throw new Error(`no cookie inside ${plugin.cookieDomains.join(",")}`);
+  return jar;
 }

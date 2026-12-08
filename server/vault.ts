@@ -7,9 +7,9 @@
 // and a bot account coexist instead of clobbering). The account label is DERIVED from the
 // jar itself (plugin.accountId) at sync time — no user-supplied naming, no second identity.
 
-import { Jar } from "./plugins/types.ts";
+import { CookieRecord, Jar } from "./types.ts";
 
-interface Entry { jar: Jar; updatedAt: number; status?: "migrating"; }
+interface Entry { jar: Jar; updatedAt: number; status?: "migrating"; cookies?: CookieRecord[]; }
 
 // Thrown when a caller asks for a jar by (subject, plugin) alone but that identity holds
 // more than one account for that plugin. Never silently pick one — surface it to the
@@ -109,6 +109,24 @@ async function persist(): Promise<void> {
   await Deno.writeFile(file, out);
 }
 
+// One (subject, plugin, account) entry, or null. The single/ambiguous account rule is
+// getJar's; this exposes the entry's optional cookie records (#53) alongside the flat jar.
+function resolveEntry(subject: string, plugin: string, account?: string): Entry | null {
+  if (account !== undefined) return store[keyOf(subject, plugin, account)] ?? null;
+  const matches = Object.entries(store).filter(([k]) => {
+    const p = parseKey(k);
+    return p.subject === subject && p.plugin === plugin;
+  });
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0][1];
+  throw new AmbiguousAccountError(subject, plugin, matches.map(([k]) => parseKey(k).account).sort());
+}
+
+export function getJarEntry(subject: string, plugin: string, account?: string): { jar: Jar; cookies?: CookieRecord[] } | null {
+  const e = resolveEntry(subject, plugin, account);
+  return e ? { jar: e.jar, ...(e.cookies ? { cookies: e.cookies } : {}) } : null;
+}
+
 // #51 — a jar is its name→value pairs, not its key insertion order: the extension rebuilds
 // the object from chrome.cookies.getAll on every sync and that order is not stable, so an
 // order-sensitive compare (JSON.stringify) would report a phantom change on every heartbeat.
@@ -117,17 +135,27 @@ function jarEquals(a: Jar, b: Jar): boolean {
   return names.length === Object.keys(b).length && names.every((n) => a[n] === b[n]);
 }
 
+// #53 — records compare as a set, each record by its fields, both order-insensitive.
+const canonRecords = (rs: CookieRecord[]) =>
+  rs.map((r) => JSON.stringify(Object.entries(r).sort(([a], [b]) => a.localeCompare(b)))).sort().join("\n");
+
 // #51 — returns whether the stored jar CHANGED. An identical re-sync is not a change: no
 // persist and no audit row (that skip stops the cookies.sync flood), but updatedAt still
 // moves in memory because the dashboard's fresh/stale meter reads it as sync liveness.
-export async function setJar(subject: string, plugin: string, account: string, jar: Jar): Promise<boolean> {
+// #53 — an array sync is unchanged only if its records match too; a flat sync is unchanged
+// when the flat jar matches, and then the stored records (whose projection it equals) stay.
+// A differing flat sync replaces the entry and drops the now-stale records.
+export async function setJar(subject: string, plugin: string, account: string, jar: Jar, cookies?: CookieRecord[]): Promise<boolean> {
   const k = keyOf(subject, plugin, account);
   const existing = store[k];
-  if (existing && jarEquals(existing.jar, jar)) {
+  if (
+    existing && jarEquals(existing.jar, jar) &&
+    (!cookies || (existing.cookies !== undefined && canonRecords(existing.cookies) === canonRecords(cookies)))
+  ) {
     existing.updatedAt = Date.now();
     return false;
   }
-  store[k] = { jar, updatedAt: Date.now() };
+  store[k] = { jar, updatedAt: Date.now(), ...(cookies ? { cookies } : {}) };
   await persist();
   return true;
 }
@@ -135,14 +163,7 @@ export async function setJar(subject: string, plugin: string, account: string, j
 // `account` omitted → back-compat resolution: exactly one jar for (subject, plugin)
 // returns it; none returns null; MORE than one throws AmbiguousAccountError (never guess).
 export function getJar(subject: string, plugin: string, account?: string): Jar | null {
-  if (account !== undefined) return store[keyOf(subject, plugin, account)]?.jar ?? null;
-  const matches = Object.entries(store).filter(([k]) => {
-    const p = parseKey(k);
-    return p.subject === subject && p.plugin === plugin;
-  });
-  if (matches.length === 0) return null;
-  if (matches.length === 1) return matches[0][1].jar;
-  throw new AmbiguousAccountError(subject, plugin, matches.map(([k]) => parseKey(k).account).sort());
+  return resolveEntry(subject, plugin, account)?.jar ?? null;
 }
 
 // All accounts held by (subject, plugin) — replaces the single jarStatus. Empty when none.
@@ -208,6 +229,7 @@ export interface ExportedVaultEntry {
   jar: Jar;
   updatedAt: number;
   status?: "migrating";
+  cookies?: CookieRecord[];
 }
 
 // Export is intentionally a snapshot: callers receive the plaintext only in memory, then
@@ -217,7 +239,7 @@ export function entriesForExport(subject: string): ExportedVaultEntry[] {
     .filter(([k]) => parseKey(k).subject === subject)
     .map(([k, e]) => {
       const p = parseKey(k);
-      return { plugin: p.plugin, account: p.account, jar: e.jar, updatedAt: e.updatedAt, ...(e.status ? { status: e.status } : {}) };
+      return { plugin: p.plugin, account: p.account, jar: e.jar, updatedAt: e.updatedAt, ...(e.status ? { status: e.status } : {}), ...(e.cookies ? { cookies: e.cookies } : {}) };
     })
     .sort((a, b) => a.plugin.localeCompare(b.plugin) || a.account.localeCompare(b.account));
 }
@@ -237,8 +259,13 @@ export async function markMigrating(subject: string): Promise<number> {
 export async function installEntries(subject: string, entries: ExportedVaultEntry[]): Promise<number> {
   for (const entry of entries) {
     if (!entry || typeof entry.plugin !== "string" || typeof entry.account !== "string" ||
-      !entry.jar || typeof entry.jar !== "object") throw new Error("malformed vault entry");
-    store[keyOf(subject, entry.plugin, entry.account)] = { jar: entry.jar, updatedAt: entry.updatedAt };
+      !entry.jar || typeof entry.jar !== "object" ||
+      (entry.cookies !== undefined && !Array.isArray(entry.cookies))) throw new Error("malformed vault entry");
+    store[keyOf(subject, entry.plugin, entry.account)] = {
+      jar: entry.jar,
+      updatedAt: entry.updatedAt,
+      ...(entry.cookies ? { cookies: entry.cookies } : {}),
+    };
   }
   if (entries.length) await persist();
   return entries.length;
