@@ -118,12 +118,15 @@ function jarEquals(a: Jar, b: Jar): boolean {
 }
 
 // #51 — returns whether the stored jar CHANGED. An identical re-sync is not a change: no
-// store update, no persist, no updatedAt bump, so callers can skip the audit row too —
-// that skip is what stops the cookies.sync flood at its source.
+// persist and no audit row (that skip stops the cookies.sync flood), but updatedAt still
+// moves in memory because the dashboard's fresh/stale meter reads it as sync liveness.
 export async function setJar(subject: string, plugin: string, account: string, jar: Jar): Promise<boolean> {
   const k = keyOf(subject, plugin, account);
   const existing = store[k];
-  if (existing && jarEquals(existing.jar, jar)) return false;
+  if (existing && jarEquals(existing.jar, jar)) {
+    existing.updatedAt = Date.now();
+    return false;
+  }
   store[k] = { jar, updatedAt: Date.now() };
   await persist();
   return true;

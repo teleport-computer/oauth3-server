@@ -3,7 +3,7 @@
 
 import handler from "./handler.ts";
 import { initTokens, mint } from "./tokens.ts";
-import { assertEquals, assertExists } from "jsr:@std/assert@~1.0.0";
+import { assert, assertEquals, assertExists } from "jsr:@std/assert@~1.0.0";
 import { getPlugin } from "./plugins/registry.ts";
 import { allJars, deleteJar, getJar, jarsFor, setJar } from "./vault.ts";
 import { auditLog } from "./audit.ts";
@@ -597,7 +597,7 @@ Deno.test("handler: POST /api/cookies — identical re-syncs write nothing; a ch
   assertEquals(syncRows().length, before + 1);
   assertEquals(syncRows()[0].detail, { subject: subj, plugin: "youtube", account: "default", count: 42 });
 
-  // the repeats wrote no vault state either: updatedAt is the last CHANGE, not the last sync
+  // a repeat still marks the jar live: updatedAt is the last sync, which the dashboard meter reads
   const updated = jarsFor(subj, "youtube")[0].updatedAt;
 
   // a different key insertion order is the same jar (chrome.cookies.getAll order is not stable)
@@ -605,7 +605,7 @@ Deno.test("handler: POST /api/cookies — identical re-syncs write nothing; a ch
   for (const name of Object.keys(jar).reverse()) reordered[name] = jar[name];
   await ownerReq("POST", "/api/cookies", { plugin: "youtube", cookies: reordered });
   assertEquals(syncRows().length, before + 1);
-  assertEquals(jarsFor(subj, "youtube")[0].updatedAt, updated);
+  assert(jarsFor(subj, "youtube")[0].updatedAt >= updated);
 
   // a changed cookie persists and audits exactly once more, with full detail
   const changed = { ...jar, yt0: "rotated" };
