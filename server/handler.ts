@@ -598,9 +598,14 @@ export default async function handler(req: Request, ctx: HandlerCtx): Promise<Re
     } catch (e) {
       return json({ error: `cannot derive account: ${(e as Error).message}` }, 400);
     }
-    await setJar(subj, plugin.id, account, jar, cookies);
-    await audit("cookies.sync", { subject: subj, plugin: plugin.id, account, count: cookies?.length ?? Object.keys(jar).length });
-    return json({ ok: true, plugin: plugin.id, account, count: cookies?.length ?? Object.keys(jar).length });
+    // #51 — audit on change, not on every sync: an identical re-sync (the extension
+    // heartbeats an unchanged jar on a tight loop) writes no vault state via setJar and
+    // no audit row here — the log carries signal, not heartbeat.
+    const count = cookies?.length ?? Object.keys(jar).length;
+    if (await setJar(subj, plugin.id, account, jar, cookies)) {
+      await audit("cookies.sync", { subject: subj, plugin: plugin.id, account, count });
+    }
+    return json({ ok: true, plugin: plugin.id, account, count });
   }
 
   // Self-host migration export. The bundle exists only in memory; the response is an envelope

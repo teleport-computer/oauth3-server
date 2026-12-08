@@ -127,15 +127,37 @@ export function getJarEntry(subject: string, plugin: string, account?: string): 
   return e ? { jar: e.jar, ...(e.cookies ? { cookies: e.cookies } : {}) } : null;
 }
 
-export async function setJar(
-  subject: string,
-  plugin: string,
-  account: string,
-  jar: Jar,
-  cookies?: CookieRecord[],
-): Promise<void> {
-  store[keyOf(subject, plugin, account)] = { jar, updatedAt: Date.now(), ...(cookies ? { cookies } : {}) };
+// #51 — a jar is its name→value pairs, not its key insertion order: the extension rebuilds
+// the object from chrome.cookies.getAll on every sync and that order is not stable, so an
+// order-sensitive compare (JSON.stringify) would report a phantom change on every heartbeat.
+function jarEquals(a: Jar, b: Jar): boolean {
+  const names = Object.keys(a);
+  return names.length === Object.keys(b).length && names.every((n) => a[n] === b[n]);
+}
+
+// #53 — records compare as a set, each record by its fields, both order-insensitive.
+const canonRecords = (rs: CookieRecord[]) =>
+  rs.map((r) => JSON.stringify(Object.entries(r).sort(([a], [b]) => a.localeCompare(b)))).sort().join("\n");
+
+// #51 — returns whether the stored jar CHANGED. An identical re-sync is not a change: no
+// persist and no audit row (that skip stops the cookies.sync flood), but updatedAt still
+// moves in memory because the dashboard's fresh/stale meter reads it as sync liveness.
+// #53 — an array sync is unchanged only if its records match too; a flat sync is unchanged
+// when the flat jar matches, and then the stored records (whose projection it equals) stay.
+// A differing flat sync replaces the entry and drops the now-stale records.
+export async function setJar(subject: string, plugin: string, account: string, jar: Jar, cookies?: CookieRecord[]): Promise<boolean> {
+  const k = keyOf(subject, plugin, account);
+  const existing = store[k];
+  if (
+    existing && jarEquals(existing.jar, jar) &&
+    (!cookies || (existing.cookies !== undefined && canonRecords(existing.cookies) === canonRecords(cookies)))
+  ) {
+    existing.updatedAt = Date.now();
+    return false;
+  }
+  store[k] = { jar, updatedAt: Date.now(), ...(cookies ? { cookies } : {}) };
   await persist();
+  return true;
 }
 
 // `account` omitted → back-compat resolution: exactly one jar for (subject, plugin)
